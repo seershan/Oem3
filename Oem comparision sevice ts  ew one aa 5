@@ -1,0 +1,62 @@
+import { Injectable } from '@angular/core';
+import { HttpClient, HttpHeaders } from '@angular/common/http';
+import { Observable } from 'rxjs';
+import { ComparisonResponse, DescriptionGroup } from '../models/oem-comparison';
+import { AuthService } from './auth.service';
+
+export interface StoredUploadedFile {
+  id: string;
+  fileName: string;
+  oemName: string;
+  base64: string;
+  uploadedAt: string;
+}
+
+@Injectable({ providedIn: 'root' })
+export class OemComparisonService {
+  private readonly baseUrl = '/api/oem';
+
+  constructor(private http: HttpClient, private auth: AuthService) {}
+
+  private authHeaders(): HttpHeaders {
+    const token = this.auth.getToken() || '';
+    return new HttpHeaders({ Authorization: `Bearer ${token}` });
+  }
+
+  scanServerFolder(
+    folderPath: string,
+    descriptionColumn: string,
+    similarityThreshold = 0.75,
+    dataSource: 'excel' | 'database' = 'excel',
+    uploadedFiles: StoredUploadedFile[] = []
+  ): Observable<ComparisonResponse> {
+    return this.http.post<ComparisonResponse>(
+      `${this.baseUrl}/scan-path`,
+      {
+        folderPath,
+        descriptionColumn,
+        similarityThreshold,
+        dataSource,
+        uploadedFiles: uploadedFiles.map(({ fileName, oemName, base64 }) => ({
+          fileName,
+          oemName,
+          base64
+        }))
+      },
+      { headers: this.authHeaders() }
+    );
+  }
+
+  watchLiveUpdates(): EventSource {
+    const token = encodeURIComponent(this.auth.getToken() || '');
+    return new EventSource(`${this.baseUrl}/stream?token=${token}`);
+  }
+
+  exportExcel(groups: DescriptionGroup[]): Observable<Blob> {
+    return this.http.post<Blob>(
+      `${this.baseUrl}/export`,
+      { groups },
+      { headers: this.authHeaders(), responseType: 'blob' as 'json' }
+    );
+  }
+}
