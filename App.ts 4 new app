@@ -1,0 +1,20 @@
+import { Component } from '@angular/core';
+import { AuthService } from './services/auth.service';
+import { LoginComponent } from './components/login/login.component';
+import { OemComparatorComponent } from './components/oem-comparator/oem-comparator.component';
+
+@Component({
+  selector: 'app-root',
+  standalone: true,
+  imports: [LoginComponent, OemComparatorComponent],
+  template: `
+    @if (auth.isLoggedIn()) {
+      <app-oem-comparator></app-oem-comparator>
+    } @else {
+      <app-login></app-login>
+    }
+  `
+})
+export class App {
+  constructor(public auth: AuthService) {}
+}
