@@ -1,0 +1,441 @@
+const path = require('path');
+const fs = require('fs');
+const XLSX = require('xlsx');
+
+const FALLBACK_DESC_NAMES = [
+  'description',
+  'desc',
+  'item description',
+  'part description',
+  'particulars',
+  'item name',
+  'part name',
+  'component',
+  'specification'
+];
+
+// Detects Wingdings tick/cross (û, ü, þ, ý) and Unicode check/cross symbols
+const TICK_CROSS_REGEX = /^[\sûüþý✓✔☑✅✗✘☒❌×✕✖]+$/u;
+
+// Exact 6 parameters allowed (and their display order)
+const ALLOWED_PARAMETERS = [
+  'Parameter Name',
+  'Data Type',
+  'Mandatory',
+  'Object',
+  'Size',
+  'Json Data Type'
+];
+
+// Order matters: "Json Data Type" is checked before "Data Type"
+const PARAMETER_MATCHERS = [
+  {
+    target: 'Json Data Type',
+    patterns: [
+      /json\s*data\s*type/i,
+      /json\s*type/i,
+      /json\s*field\s*type/i
+    ]
+  },
+  {
+    target: 'Parameter Name',
+    patterns: [
+      /^parameter(\s*name)?$/i,
+      /^param(\s*name)?$/i,
+      /^field(\s*name)?$/i,
+      /^attribute(\s*name)?$/i,
+      /^tag(\s*name)?$/i,
+      /^key(\s*name)?$/i,
+      /^element(\s*name)?$/i,
+      /field\s*name/i,
+      /parameter\s*name/i
+    ]
+  },
+  {
+    target: 'Data Type',
+    patterns: [
+      /^data\s*type$/i,
+      /^datatype$/i,
+      /^field\s*type$/i,
+      /^param(eter)?\s*type$/i,
+      /^type$/i
+    ]
+  },
+  {
+    target: 'Mandatory',
+    patterns: [
+      /mandatory/i,
+      /required/i,
+      /optionality/i,
+      /^m\s*\/\s*o$/i,
+      /^o\s*\/\s*m$/i,
+      /optional\s*\/\s*mandatory/i,
+      /mandatory\s*\/\s*optional/i
+    ]
+  },
+  {
+    target: 'Object',
+    patterns: [
+      /^object(\s*name)?$/i,
+      /parent\s*object/i,
+      /json\s*object/i,
+      /^node(\s*name)?$/i
+    ]
+  },
+  {
+    target: 'Size',
+    patterns: [
+      /size/i,
+      /length/i,
+      /max\s*len/i,
+      /char(acter)?\s*len/i
+    ]
+  }
+];
+
+// Group related descriptions under one canonical name
+const DESCRIPTION_RULES = [
+  {
+    canonical: 'LLOP',
+    patterns: [
+      /\bllop\b/i,
+      /\bimt[\s.\-_]*28\b/i,
+      /\bimt[\s.\-_]*29\b/i,
+      /legal\s+liability\s+to\s+(paid\s+driver|employee|employees)/i
+    ]
+  }
+];
+
+function normalizeText(value) {
+  return String(value ?? '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
+}
+
+function isTickOrCrossValue(value) {
+  if (value === null || value === undefined) return true;
+  const text = String(value).trim();
+  if (!text) return true;
+  return TICK_CROSS_REGEX.test(text);
+}
+
+// Maps column headers to one of the 6 allowed parameters; returns null to ignore all others
+function generalizeParameterName(rawName) {
+  const cleaned = String(rawName ?? '')
+    .replace(/\s*\([^)]*\)/g, '')
+    .replace(/\s*\[[^\]]*\]/g, '')
+    .replace(/[*:\-_]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (!cleaned) return null;
+
+  for (const matcher of PARAMETER_MATCHERS) {
+    if (matcher.patterns.some((regex) => regex.test(cleaned))) {
+      return matcher.target;
+    }
+  }
+
+  return null;
+}
+
+function canonicalizeDescription(displayDesc) {
+  for (const rule of DESCRIPTION_RULES) {
+    if (rule.patterns.some((regex) => regex.test(displayDesc))) {
+      return rule.canonical;
+    }
+  }
+  return displayDesc;
+}
+
+function deduplicateValues(values) {
+  const seen = new Map();
+  for (const val of values) {
+    if (isTickOrCrossValue(val)) continue;
+    const cleaned = String(val).trim().replace(/\s+/g, ' ');
+    const key = cleaned.toLowerCase();
+    if (!seen.has(key)) {
+      seen.set(key, cleaned);
+    }
+  }
+  return Array.from(seen.values());
+}
+
+function tokenize(text) {
+  return new Set(
+    normalizeText(text)
+      .replace(/[^a-z0-9\s]/g, ' ')
+      .split(/\s+/)
+      .filter(Boolean)
+  );
+}
+
+function jaccardSimilarity(setA, setB) {
+  if (!setA.size || !setB.size) return 0;
+  let intersection = 0;
+  for (const word of setA) {
+    if (setB.has(word)) intersection++;
+  }
+  const union = setA.size + setB.size - intersection;
+  return union === 0 ? 0 : intersection / union;
+}
+
+function isDescriptionHeader(cellText, requestedColumn) {
+  const clean = normalizeText(cellText);
+  if (!clean) return false;
+  const target = normalizeText(requestedColumn || 'Description');
+  if (clean === target || clean.includes(target)) return true;
+  return FALLBACK_DESC_NAMES.some((alias) => clean === alias || clean.includes(alias));
+}
+
+function extractOemFromRelativePath(relativePath) {
+  const normalized = String(relativePath || '').replace(/\\/g, '/');
+  const parts = normalized.split('/').filter(Boolean);
+  return parts.length >= 2 ? parts[parts.length - 2] : 'Default_OEM';
+}
+
+function collectExcelFilesFromDir(rootDir) {
+  const results = [];
+  function walk(currentDir) {
+    const entries = fs.readdirSync(currentDir, { withFileTypes: true });
+    for (const entry of entries) {
+      const fullPath = path.join(currentDir, entry.name);
+      if (entry.isDirectory()) {
+        walk(fullPath);
+      } else if (
+        entry.isFile() &&
+        /\.(xlsx|xls|xlsm|csv)$/i.test(entry.name) &&
+        !entry.name.startsWith('~$')
+      ) {
+        results.push({
+          fullPath,
+          relativePath: path.relative(rootDir, fullPath),
+          fileName: entry.name
+        });
+      }
+    }
+  }
+  walk(rootDir);
+  return results;
+}
+
+function parseSheetWithAutoHeader(sheet, requestedColumn) {
+  const matrix = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: null });
+  if (!matrix.length) return null;
+
+  const maxScan = Math.min(matrix.length, 25);
+  let headerRowIndex = -1;
+  let descColIndex = -1;
+
+  for (let r = 0; r < maxScan; r++) {
+    const row = matrix[r] || [];
+    for (let c = 0; c < row.length; c++) {
+      if (isDescriptionHeader(row[c], requestedColumn)) {
+        headerRowIndex = r;
+        descColIndex = c;
+        break;
+      }
+    }
+    if (headerRowIndex !== -1) break;
+  }
+
+  if (headerRowIndex === -1) return null;
+
+  const headers = (matrix[headerRowIndex] || []).map((h, idx) =>
+    h !== null && h !== undefined && String(h).trim() !== ''
+      ? String(h).trim()
+      : `Column_${idx + 1}`
+  );
+
+  const dataRows = matrix.slice(headerRowIndex + 1);
+  return { headers, descColIndex, dataRows };
+}
+
+function parseExcelFiles(fileItems, descriptionColumn = 'Description', similarityThreshold = 0.75) {
+  const groupMap = new Map();
+  const oemSet = new Set();
+  let totalFilesProcessed = 0;
+
+  for (const item of fileItems) {
+    let workbook;
+    try {
+      const buffer = item.buffer || fs.readFileSync(item.fullPath);
+      workbook = XLSX.read(buffer, { type: 'buffer' });
+    } catch (err) {
+      console.warn(`[Skipped] Could not read ${item.relativePath}: ${err.message}`);
+      continue;
+    }
+
+    const oemName = extractOemFromRelativePath(item.relativePath || item.fileName);
+    let fileHadRows = false;
+
+    for (const sheetName of workbook.SheetNames) {
+      const sheet = workbook.Sheets[sheetName];
+      const parsed = parseSheetWithAutoHeader(sheet, descriptionColumn);
+      if (!parsed) continue;
+
+      const { headers, descColIndex, dataRows } = parsed;
+
+      for (const row of dataRows) {
+        const rawDesc = row[descColIndex];
+        if (isTickOrCrossValue(rawDesc)) continue;
+
+        fileHadRows = true;
+        oemSet.add(oemName);
+
+        const rawCleanDesc = String(rawDesc).trim().replace(/\s+/g, ' ');
+        const displayDesc = canonicalizeDescription(rawCleanDesc);
+        const exactKey = normalizeText(displayDesc);
+        const tokens = tokenize(displayDesc);
+
+        let matchedKey = groupMap.has(exactKey) ? exactKey : null;
+        if (!matchedKey && similarityThreshold < 1) {
+          let bestScore = similarityThreshold;
+          for (const [key, existingGroup] of groupMap.entries()) {
+            const score = jaccardSimilarity(tokens, existingGroup.tokens);
+            if (score >= bestScore) {
+              bestScore = score;
+              matchedKey = key;
+            }
+          }
+        }
+
+        const targetKey = matchedKey || exactKey;
+        if (!groupMap.has(targetKey)) {
+          groupMap.set(targetKey, {
+            description: displayDesc,
+            tokens,
+            parameterKeySet: new Set(),
+            entries: []
+          });
+        }
+
+        const group = groupMap.get(targetKey);
+        const parameters = {};
+
+        for (let c = 0; c < headers.length; c++) {
+          if (c === descColIndex) continue;
+          const rawHeader = headers[c];
+          if (rawHeader.startsWith('Column_')) continue;
+
+          const canonicalName = generalizeParameterName(rawHeader);
+          if (!canonicalName) continue;
+
+          const val = row[c];
+          if (isTickOrCrossValue(val)) continue;
+
+          const cleanedVal = String(val).trim().replace(/\s+/g, ' ');
+          if (parameters[canonicalName]) {
+            const merged = deduplicateValues([parameters[canonicalName], cleanedVal]);
+            parameters[canonicalName] = merged.join(' | ');
+          } else {
+            parameters[canonicalName] = cleanedVal;
+          }
+
+          group.parameterKeySet.add(canonicalName);
+        }
+
+        if (Object.keys(parameters).length > 0) {
+          group.entries.push({
+            oem: oemName,
+            sourceFile: item.fileName,
+            sheetName,
+            parameters
+          });
+        }
+      }
+    }
+
+    if (fileHadRows) {
+      totalFilesProcessed += 1;
+    } else {
+      console.warn(`[Skipped] No matching Description column/rows found in: ${item.relativePath}`);
+    }
+  }
+
+  const groups = Array.from(groupMap.values())
+    .filter((group) => group.parameterKeySet.size > 0)
+    .map((group) => {
+      const parameterKeys = Array.from(group.parameterKeySet).sort(
+        (a, b) => ALLOWED_PARAMETERS.indexOf(a) - ALLOWED_PARAMETERS.indexOf(b)
+      );
+      const distinctOems = new Set(group.entries.map((e) => e.oem));
+
+      let hasDifferences = false;
+      for (const paramKey of parameterKeys) {
+        const distinctValues = new Set();
+        for (const entry of group.entries) {
+          const val = entry.parameters[paramKey];
+          if (!isTickOrCrossValue(val)) {
+            distinctValues.add(String(val).trim().toLowerCase());
+          }
+        }
+        if (distinctValues.size > 1) {
+          hasDifferences = true;
+          break;
+        }
+      }
+
+      return {
+        description: group.description,
+        parameterKeys,
+        oemCount: distinctOems.size,
+        hasDifferences,
+        entries: group.entries
+      };
+    });
+
+  groups.sort((a, b) => {
+    if (b.oemCount !== a.oemCount) return b.oemCount - a.oemCount;
+    return a.description.localeCompare(b.description);
+  });
+
+  return {
+    totalFilesProcessed,
+    oemsDetected: Array.from(oemSet).sort(),
+    groups
+  };
+}
+
+function buildExportWorkbookBuffer(groups) {
+  const oemsSet = new Set();
+  for (const g of groups) {
+    for (const entry of g.entries || []) oemsSet.add(entry.oem);
+  }
+  const oems = Array.from(oemsSet).sort();
+
+  const rows = [];
+  for (const group of groups) {
+    for (const param of group.parameterKeys || []) {
+      const row = { Description: group.description, Parameter: param };
+      const distinctVals = new Set();
+
+      for (const oem of oems) {
+        const matches = (group.entries || []).filter((e) => e.oem === oem);
+        const rawVals = matches.flatMap((m) =>
+          String(m.parameters?.[param] ?? '').split('|')
+        );
+        const uniqueVals = deduplicateValues(rawVals);
+
+        const cellText = uniqueVals.join(' | ');
+        row[oem] = cellText;
+        if (cellText) distinctVals.add(cellText.toLowerCase());
+      }
+
+      row['Has Differences'] = distinctVals.size > 1 ? 'Yes' : 'No';
+      rows.push(row);
+    }
+  }
+
+  const worksheet = XLSX.utils.json_to_sheet(rows);
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, worksheet, 'OEM Matrix Comparison');
+  return XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' });
+}
+
+module.exports = {
+  collectExcelFilesFromDir,
+  parseExcelFiles,
+  buildExportWorkbookBuffer
+};
