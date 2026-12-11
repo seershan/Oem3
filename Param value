@@ -1,0 +1,18 @@
+  getParameterValue(group: DescriptionGroup, oem: string, paramKey: string): string {
+    const matches = group.entries.filter((e) => e.oem === oem);
+    if (!matches.length) return '—';
+
+    const unique = new Map<string, string>();
+    for (const m of matches) {
+      const raw = m.parameters[paramKey];
+      if (raw === null || raw === undefined) continue;
+      for (const part of String(raw).split('|')) {
+        const cleaned = part.trim();
+        if (cleaned && !unique.has(cleaned.toLowerCase())) {
+          unique.set(cleaned.toLowerCase(), cleaned);
+        }
+      }
+    }
+
+    return unique.size ? Array.from(unique.values()).join(' | ') : '—';
+  }
