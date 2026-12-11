@@ -1,0 +1,252 @@
+<div class="page">
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-badge">OEM</div>
+      <div>
+        <h1>OEM Parameter Matrix</h1>
+        <p class="subtitle">
+          Compare parameters across OEMs by matching &amp; similar descriptions
+        </p>
+      </div>
+    </div>
+
+    <div class="topbar-actions">
+      <span class="live-pill" *ngIf="inputMode === 'path'">
+        <span class="dot"></span>
+        {{ lastUpdated || 'Live watching oem-data/' }}
+      </span>
+      <button
+        type="button"
+        class="btn-export"
+        [disabled]="!filteredGroups.length"
+        (click)="downloadExport()"
+      >
+        Export Excel
+      </button>
+    </div>
+  </header>
+
+  <section class="panel source-panel">
+    <div class="source-tabs">
+      <button
+        type="button"
+        [class.active]="inputMode === 'path'"
+        (click)="inputMode = 'path'; processFiles()"
+      >
+        Internal Folder (oem-data)
+      </button>
+      <button
+        type="button"
+        [class.active]="inputMode === 'upload'"
+        (click)="inputMode = 'upload'"
+      >
+        Upload Folder
+      </button>
+      <button
+        type="button"
+        [class.active]="inputMode === 'database'"
+        (click)="inputMode = 'database'; processFiles()"
+      >
+        Database (Future)
+      </button>
+    </div>
+
+    <div class="controls-grid">
+      <div *ngIf="inputMode === 'upload'" class="field">
+        <label>Select Parent Folder (with OEM subfolders)</label>
+        <input type="file" webkitdirectory directory multiple (change)="onFolderSelected($event)" />
+        <small *ngIf="selectedFiles.length">{{ selectedFiles.length }} Excel file(s) ready</small>
+      </div>
+
+      <div *ngIf="inputMode === 'path'" class="field">
+        <label>Folder Path (blank = project's <code>oem-data/</code>)</label>
+        <input
+          type="text"
+          [(ngModel)]="serverFolderPath"
+          placeholder="Leave blank for oem-data/ or enter path"
+        />
+      </div>
+
+      <div *ngIf="inputMode === 'database'" class="field">
+        <label>Database Connector</label>
+        <input
+          type="text"
+          disabled
+          value="Ready in backend/adapters/dataSourceAdapter.js"
+        />
+      </div>
+
+      <div class="field small-field">
+        <label>Description Column</label>
+        <input type="text" [(ngModel)]="descriptionColumn" placeholder="Description" />
+      </div>
+
+      <div class="field small-field">
+        <label>Description Match</label>
+        <select [(ngModel)]="similarityThreshold" (change)="processFiles()">
+          <option [ngValue]="1">Exact (100%)</option>
+          <option [ngValue]="0.75">Similar (75%)</option>
+          <option [ngValue]="0.5">Broad (50%)</option>
+        </select>
+      </div>
+
+      <button
+        type="button"
+        class="btn-primary"
+        [disabled]="loading || (inputMode === 'upload' && !selectedFiles.length)"
+        (click)="processFiles()"
+      >
+        {{ loading ? 'Loading...' : 'Refresh Matrix' }}
+      </button>
+    </div>
+
+    <div *ngIf="errorMessage" class="alert-error">{{ errorMessage }}</div>
+  </section>
+
+  <section *ngIf="result" class="kpi-row">
+    <div class="kpi-card">
+      <span class="kpi-label">OEMs Detected</span>
+      <strong class="kpi-value">{{ result.oemsDetected.length }}</strong>
+    </div>
+    <div class="kpi-card">
+      <span class="kpi-label">Descriptions Shown</span>
+      <strong class="kpi-value">{{ filteredGroups.length }}</strong>
+    </div>
+    <div class="kpi-card">
+      <span class="kpi-label">Shared Across 2+ OEMs</span>
+      <strong class="kpi-value">{{ sharedGroupCount }}</strong>
+    </div>
+    <div class="kpi-card highlight">
+      <span class="kpi-label">With Parameter Differences</span>
+      <strong class="kpi-value">{{ totalDifferenceCount }}</strong>
+    </div>
+    <div class="kpi-card">
+      <span class="kpi-label">Files Processed</span>
+      <strong class="kpi-value">{{ result.totalFilesProcessed }}</strong>
+    </div>
+  </section>
+
+  <section *ngIf="result" class="panel filter-bar">
+    <div class="search-wrap">
+      <input
+        type="text"
+        [(ngModel)]="smartSearch"
+        placeholder="Smart search: OEM (e.g. bajaj), parameter (e.g. leadby), or description..."
+      />
+      <button
+        *ngIf="smartSearch"
+        type="button"
+        class="clear-btn"
+        (click)="smartSearch = ''"
+      >
+        Clear
+      </button>
+    </div>
+
+    <select [(ngModel)]="selectedOem">
+      <option value="ALL">All OEMs ({{ result.oemsDetected.length }})</option>
+      <option *ngFor="let oem of result.oemsDetected" [value]="oem">{{ oem }}</option>
+    </select>
+
+    <label class="toggle">
+      <input type="checkbox" [(ngModel)]="onlySharedDescriptions" />
+      <span>Shared 2+ OEMs</span>
+    </label>
+
+    <label class="toggle">
+      <input type="checkbox" [(ngModel)]="onlyDifferences" />
+      <span>Differences Only</span>
+    </label>
+
+    <div class="view-switch">
+      <button type="button" [class.active]="viewMode === 'cards'" (click)="viewMode = 'cards'">
+        Grouped Cards
+      </button>
+      <button type="button" [class.active]="viewMode === 'matrix'" (click)="viewMode = 'matrix'">
+        Full Matrix
+      </button>
+    </div>
+  </section>
+
+  <section *ngIf="result && !filteredGroups.length" class="empty-state">
+    <h3>No matching records found</h3>
+    <p>
+      Make sure your OEM folders and <code>.xlsx</code> files are inside <code>oem-data/</code>
+      (or adjust your search/filters).
+    </p>
+  </section>
+
+  <!-- Grouped Matrix Cards View -->
+  <section *ngIf="result && filteredGroups.length && viewMode === 'cards'" class="cards-stack">
+    <div *ngFor="let group of filteredGroups" class="matrix-card">
+      <div class="card-head">
+        <div>
+          <h3>{{ group.description }}</h3>
+          <span class="meta">
+            {{ group.parameterKeys.length }} parameter(s) · {{ getOemsForGroup(group).length }} OEM(s)
+          </span>
+        </div>
+        <span class="status-badge" [class.diff]="group.hasDifferences">
+          {{ group.hasDifferences ? 'Differences Found' : 'Aligned' }}
+        </span>
+      </div>
+
+      <div class="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th class="sticky-col">Parameter</th>
+              <th *ngFor="let oem of getOemsForGroup(group)">{{ oem }}</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr
+              *ngFor="let param of group.parameterKeys"
+              [class.diff-row]="isParameterDifferent(group, param)"
+            >
+              <td class="sticky-col param-cell">
+                {{ param }}
+                <span *ngIf="isParameterDifferent(group, param)" class="diff-tag">DIFF</span>
+              </td>
+              <td *ngFor="let oem of getOemsForGroup(group)">
+                {{ getParameterValue(group, oem, param) }}
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- Unified Full Matrix View -->
+  <section *ngIf="result && filteredGroups.length && viewMode === 'matrix'" class="matrix-card">
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr>
+            <th class="sticky-col">Description</th>
+            <th>Parameter</th>
+            <th *ngFor="let oem of activeMatrixOems">{{ oem }}</th>
+          </tr>
+        </thead>
+        <tbody>
+          <ng-container *ngFor="let group of filteredGroups">
+            <tr
+              *ngFor="let param of group.parameterKeys"
+              [class.diff-row]="isParameterDifferent(group, param)"
+            >
+              <td class="sticky-col desc-cell">{{ group.description }}</td>
+              <td class="param-cell">
+                {{ param }}
+                <span *ngIf="isParameterDifferent(group, param)" class="diff-tag">DIFF</span>
+              </td>
+              <td *ngFor="let oem of activeMatrixOems">
+                {{ getParameterValue(group, oem, param) }}
+              </td>
+            </tr>
+          </ng-container>
+        </tbody>
+      </table>
+    </div>
+  </section>
+</div>
