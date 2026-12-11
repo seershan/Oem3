@@ -1,0 +1,13 @@
+mkdir oem-data, backend\utils, backend\adapters, frontend\src\app\models, frontend\src\app\services, frontend\src\app\components\oem-comparator -Force | Out-Null
+
+$files = @(
+  "backend\package.json", "backend\server.js", "backend\utils\excelParser.js", "backend\adapters\dataSourceAdapter.js",
+  "frontend\angular.json", "frontend\package.json", "frontend\proxy.conf.json", "frontend\tsconfig.json", "frontend\tsconfig.app.json",
+  "frontend\src\index.html", "frontend\src\main.ts", "frontend\src\styles.css",
+  "frontend\src\app\app.config.ts", "frontend\src\app\app.ts",
+  "frontend\src\app\models\oem-comparison.ts", "frontend\src\app\services\oem-comparison.service.ts",
+  "frontend\src\app\components\oem-comparator\oem-comparator.component.ts",
+  "frontend\src\app\components\oem-comparator\oem-comparator.component.html",
+  "frontend\src\app\components\oem-comparator\oem-comparator.component.css"
+)
+foreach ($f in $files) { New-Item -ItemType File -Path $f -Force | Out-Null }
