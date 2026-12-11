@@ -1,0 +1,63 @@
+const fs = require('fs');
+const path = require('path');
+const { collectExcelFilesFromDir, parseExcelFiles } = require('../utils/excelParser');
+
+class ExcelDataSource {
+  constructor(defaultDir) {
+    this.defaultDir = defaultDir;
+  }
+
+  async fetchComparison({
+    folderPath,
+    descriptionColumn,
+    similarityThreshold,
+    uploadedFiles = []
+  }) {
+    const targetDir = folderPath ? path.resolve(folderPath) : this.defaultDir;
+    let folderFileItems = [];
+
+    if (fs.existsSync(targetDir) && fs.statSync(targetDir).isDirectory()) {
+      folderFileItems = collectExcelFilesFromDir(targetDir);
+    } else if (folderPath) {
+      throw Object.assign(new Error(`Folder not found: ${targetDir}`), { status: 404 });
+    }
+
+    const uploadedFileItems = (uploadedFiles || [])
+      .filter((f) => f && f.base64 && f.fileName)
+      .map((f) => {
+        const oem = (f.oemName || path.parse(f.fileName).name || 'Uploaded_OEM').trim();
+        return {
+          buffer: Buffer.from(f.base64, 'base64'),
+          fileName: f.fileName,
+          relativePath: `${oem}/${f.fileName}`
+        };
+      });
+
+    const allFiles = [...folderFileItems, ...uploadedFileItems];
+    if (!allFiles.length) {
+      return { totalFilesProcessed: 0, oemsDetected: [], groups: [] };
+    }
+
+    return parseExcelFiles(allFiles, descriptionColumn, similarityThreshold);
+  }
+}
+
+class DatabaseDataSource {
+  async fetchComparison() {
+    throw Object.assign(
+      new Error(
+        'Database source is ready for integration. Configure your DB connection in backend/adapters/dataSourceAdapter.js.'
+      ),
+      { status: 501 }
+    );
+  }
+}
+
+function getDataSource(sourceType, defaultDir) {
+  if (sourceType === 'database') {
+    return new DatabaseDataSource();
+  }
+  return new ExcelDataSource(defaultDir);
+}
+
+module.exports = { getDataSource };
