@@ -1,0 +1,207 @@
+import { Injectable, computed, signal } from '@angular/core';
+import { HttpClient, HttpHeaders } from '@angular/common/http';
+import { Observable, tap } from 'rxjs';
+
+interface LoginResponse {
+  token: string;
+  username: string;
+  expiresInMs: number;
+  expiresAt: number;
+}
+
+interface StoredSession {
+  token: string;
+  username: string;
+  expiresAt: number;
+}
+
+const SESSION_COOKIE = 'oem_session_v1';
+const OPEN_TABS_KEY = 'oem_open_tabs_v1';
+const LAST_CLOSED_KEY = 'oem_last_closed_at_v1';
+const REFRESH_GRACE_MS = 2500;
+
+@Injectable({ providedIn: 'root' })
+export class AuthService {
+  private readonly _token = signal<string | null>(null);
+  private readonly _username = signal<string | null>(null);
+  private readonly _remainingSeconds = signal<number>(0);
+  readonly sessionMessage = signal<string>('');
+
+  readonly isLoggedIn = computed(() => this._token() !== null);
+  readonly username = computed(() => this._username());
+  readonly isExpiringSoon = computed(
+    () => this._remainingSeconds() > 0 && this._remainingSeconds() <= 120
+  );
+  readonly remainingFormatted = computed(() => {
+    const total = Math.max(0, this._remainingSeconds());
+    const mins = Math.floor(total / 60);
+    const secs = total % 60;
+    return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  });
+
+  private readonly tabId = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  private expiryTimer: any = null;
+  private countdownInterval: any = null;
+  private channel?: BroadcastChannel;
+
+  constructor(private http: HttpClient) {
+    this.setupCrossTabSync();
+    this.registerTabAndRestoreSession();
+    window.addEventListener('beforeunload', () => this.unregisterTab());
+  }
+
+  getToken(): string | null {
+    return this._token();
+  }
+
+  login(username: string, password: string): Observable<LoginResponse> {
+    return this.http.post<LoginResponse>('/api/auth/login', { username, password }).pipe(
+      tap((res) => {
+        const expiresAt = res.expiresAt || Date.now() + 14 * 60 * 1000;
+        const session: StoredSession = { token: res.token, username: res.username, expiresAt };
+        this.saveSessionCookie(session);
+        localStorage.removeItem(LAST_CLOSED_KEY);
+        this.applySession(session);
+        this.channel?.postMessage({ type: 'login', session });
+      })
+    );
+  }
+
+  logout(message = '', broadcast = true): void {
+    const token = this._token();
+    this.clearTimers();
+    this.clearSessionCookie();
+    this._token.set(null);
+    this._username.set(null);
+    this._remainingSeconds.set(0);
+    this.sessionMessage.set(message);
+
+    if (broadcast) {
+      this.channel?.postMessage({ type: 'logout', message });
+      if (token) {
+        const headers = new HttpHeaders({ Authorization: `Bearer ${token}` });
+        this.http.post('/api/auth/logout', {}, { headers }).subscribe({ error: () => {} });
+      }
+    }
+  }
+
+  private registerTabAndRestoreSession(): void {
+    const openTabs = this.getOpenTabs();
+    const lastClosedAt = Number(localStorage.getItem(LAST_CLOSED_KEY) || 0);
+    const allTabsWereClosed =
+      openTabs.length === 0 && lastClosedAt > 0 && Date.now() - lastClosedAt > REFRESH_GRACE_MS;
+
+    if (!openTabs.includes(this.tabId)) {
+      openTabs.push(this.tabId);
+      localStorage.setItem(OPEN_TABS_KEY, JSON.stringify(openTabs));
+    }
+    localStorage.removeItem(LAST_CLOSED_KEY);
+
+    if (allTabsWereClosed) {
+      this.clearSessionCookie();
+      return;
+    }
+
+    const saved = this.readSessionCookie();
+    if (!saved) return;
+
+    if (Date.now() >= saved.expiresAt) {
+      this.clearSessionCookie();
+      this.sessionMessage.set('Your 14-minute session has expired. Please log in again.');
+      return;
+    }
+
+    this.applySession(saved);
+  }
+
+  private unregisterTab(): void {
+    const remaining = this.getOpenTabs().filter((id) => id !== this.tabId);
+    localStorage.setItem(OPEN_TABS_KEY, JSON.stringify(remaining));
+    if (remaining.length === 0) {
+      localStorage.setItem(LAST_CLOSED_KEY, String(Date.now()));
+    }
+  }
+
+  private getOpenTabs(): string[] {
+    try {
+      const parsed = JSON.parse(localStorage.getItem(OPEN_TABS_KEY) || '[]');
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+
+  private applySession(session: StoredSession): void {
+    this._token.set(session.token);
+    this._username.set(session.username);
+    this.sessionMessage.set('');
+    this.scheduleExpiry(session.expiresAt);
+  }
+
+  private scheduleExpiry(expiresAt: number): void {
+    this.clearTimers();
+    const updateRemaining = () => {
+      const secs = Math.max(0, Math.ceil((expiresAt - Date.now()) / 1000));
+      this._remainingSeconds.set(secs);
+    };
+
+    const remainingMs = expiresAt - Date.now();
+    if (remainingMs <= 0) {
+      this.logout('Your 14-minute session has expired. Please log in again.');
+      return;
+    }
+
+    updateRemaining();
+    this.countdownInterval = setInterval(updateRemaining, 1000);
+    this.expiryTimer = setTimeout(() => {
+      this.logout('Your 14-minute session has expired. Please log in again.');
+    }, remainingMs);
+  }
+
+  private clearTimers(): void {
+    if (this.expiryTimer) {
+      clearTimeout(this.expiryTimer);
+      this.expiryTimer = null;
+    }
+    if (this.countdownInterval) {
+      clearInterval(this.countdownInterval);
+      this.countdownInterval = null;
+    }
+  }
+
+  private setupCrossTabSync(): void {
+    if (typeof BroadcastChannel === 'undefined') return;
+    this.channel = new BroadcastChannel('oem_auth_sync');
+    this.channel.onmessage = (event) => {
+      const data = event.data;
+      if (data?.type === 'logout') {
+        this.logout(data.message || '', false);
+      } else if (data?.type === 'login' && data.session) {
+        this.applySession(data.session);
+      }
+    };
+  }
+
+  private saveSessionCookie(session: StoredSession): void {
+    const encoded = encodeURIComponent(JSON.stringify(session));
+    document.cookie = `${SESSION_COOKIE}=${encoded}; path=/; SameSite=Lax`;
+  }
+
+  private readSessionCookie(): StoredSession | null {
+    const prefix = `${SESSION_COOKIE}=`;
+    const match = document.cookie
+      .split(';')
+      .map((c) => c.trim())
+      .find((c) => c.startsWith(prefix));
+    if (!match) return null;
+    try {
+      return JSON.parse(decodeURIComponent(match.slice(prefix.length)));
+    } catch {
+      return null;
+    }
+  }
+
+  private clearSessionCookie(): void {
+    document.cookie = `${SESSION_COOKIE}=; path=/; Max-Age=0; SameSite=Lax`;
+  }
+}
