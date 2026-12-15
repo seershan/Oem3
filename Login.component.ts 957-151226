@@ -1,0 +1,164 @@
+import { Component, signal } from '@angular/core';
+import { CommonModule } from '@angular/common';
+import { FormsModule } from '@angular/forms';
+import { AuthService } from '../../services/auth.service';
+
+@Component({
+  selector: 'app-login',
+  standalone: true,
+  imports: [CommonModule, FormsModule],
+  template: `
+    <div class="login-backdrop">
+      <div class="login-card">
+        <div class="accent-bar"></div>
+        <div class="login-body">
+          <div class="login-logo">OEM</div>
+          <h2>OEM Parameter Matrix</h2>
+          <p class="login-sub">Sign in to access the comparison workspace</p>
+
+          @if (auth.sessionMessage()) {
+            <div class="msg-warn">{{ auth.sessionMessage() }}</div>
+          }
+
+          @if (error()) {
+            <div class="msg-error">{{ error() }}</div>
+          }
+
+          <form (ngSubmit)="onSubmit()">
+            <div class="input-group">
+              <label>Username</label>
+              <input
+                type="text"
+                name="username"
+                [(ngModel)]="username"
+                required
+                autocomplete="username"
+                placeholder="Enter username"
+              />
+            </div>
+
+            <div class="input-group">
+              <label>Password</label>
+              <input
+                type="password"
+                name="password"
+                [(ngModel)]="password"
+                required
+                autocomplete="current-password"
+                placeholder="Enter password"
+              />
+            </div>
+
+            <button type="submit" [disabled]="loading() || !username.trim() || !password">
+              {{ loading() ? 'Signing in...' : 'Sign In' }}
+            </button>
+          </form>
+        </div>
+      </div>
+    </div>
+  `,
+  styles: [`
+    .login-backdrop {
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      background: linear-gradient(135deg, #002b5c 0%, #00529b 55%, #0072ce 100%);
+      padding: 20px;
+    }
+    .login-card {
+      width: 100%;
+      max-width: 400px;
+      background: #ffffff;
+      border-radius: 16px;
+      overflow: hidden;
+      box-shadow: 0 24px 54px rgba(0, 24, 56, 0.38);
+    }
+    .accent-bar {
+      height: 6px;
+      background: linear-gradient(90deg, #ff6b00 0%, #0072ce 100%);
+    }
+    .login-body {
+      padding: 32px 30px 34px;
+      text-align: center;
+    }
+    .login-logo {
+      width: 56px;
+      height: 56px;
+      margin: 0 auto 14px;
+      border-radius: 14px;
+      background: #00529b;
+      color: #ffffff;
+      font-weight: 800;
+      font-size: 17px;
+      letter-spacing: 0.04em;
+      display: grid;
+      place-items: center;
+      border-bottom: 4px solid #ff6b00;
+      box-shadow: 0 8px 18px rgba(0, 82, 155, 0.28);
+    }
+    h2 { margin: 0; font-size: 22px; color: #002b5c; font-weight: 700; }
+    .login-sub { margin: 6px 0 24px; font-size: 13px; color: #486581; }
+    .input-group { text-align: left; margin-bottom: 16px; }
+    label { display: block; font-size: 12px; font-weight: 700; color: #243b53; margin-bottom: 6px; }
+    input {
+      width: 100%;
+      padding: 11px 13px;
+      border: 1px solid #bcccdc;
+      border-radius: 8px;
+      font-size: 14px;
+      color: #102a43;
+    }
+    input:focus {
+      outline: none;
+      border-color: #0072ce;
+      box-shadow: 0 0 0 3px rgba(0, 114, 206, 0.16);
+    }
+    button {
+      width: 100%;
+      margin-top: 8px;
+      padding: 12px;
+      border: none;
+      border-radius: 8px;
+      background: #ff6b00;
+      color: #ffffff;
+      font-size: 14px;
+      font-weight: 700;
+      cursor: pointer;
+      box-shadow: 0 6px 16px rgba(255, 107, 0, 0.32);
+      transition: background 0.15s ease;
+    }
+    button:hover:not(:disabled) { background: #e55f00; }
+    button:disabled { opacity: 0.55; cursor: not-allowed; }
+    .msg-error {
+      background: #fff5f5; color: #c53030; border: 1px solid #feb2b2;
+      padding: 10px; border-radius: 8px; font-size: 13px; margin-bottom: 14px;
+    }
+    .msg-warn {
+      background: #fff8f0; color: #cc5200; border: 1px solid #ffd1a3;
+      padding: 10px; border-radius: 8px; font-size: 13px; margin-bottom: 14px;
+    }
+  `]
+})
+export class LoginComponent {
+  username = '';
+  password = '';
+  loading = signal(false);
+  error = signal('');
+
+  constructor(public auth: AuthService) {}
+
+  onSubmit(): void {
+    this.error.set('');
+    this.loading.set(true);
+
+    this.auth.login(this.username.trim(), this.password).subscribe({
+      next: () => {
+        this.loading.set(false);
+      },
+      error: (err) => {
+        this.error.set(err?.error?.message || 'Invalid username or password.');
+        this.loading.set(false);
+      }
+    });
+  }
+}
