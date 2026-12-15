@@ -1,0 +1,101 @@
+.session-pill {
+  padding: 7px 12px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.16);
+  border: 1px solid rgba(255, 255, 255, 0.3);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.session-pill.warn {
+  background: #ff6b00;
+  border-color: #ff9e57;
+}
+
+.oem-picker {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid #e6eff8;
+}
+
+.picker-label {
+  font-size: 12px;
+  font-weight: 700;
+  color: #486581;
+  margin-right: 4px;
+}
+
+.oem-chip {
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid #c6daf0;
+  background: #f5f9fd;
+  color: #004c97;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.oem-chip:hover {
+  background: #e6f0fa;
+}
+
+.oem-chip.active {
+  background: #00529b;
+  color: #ffffff;
+  border-color: #00529b;
+}
+
+.collapse-btns {
+  display: flex;
+  gap: 6px;
+}
+
+.card-head.clickable {
+  cursor: pointer;
+  user-select: none;
+}
+
+.card-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.chevron {
+  font-size: 14px;
+  color: #00529b;
+  width: 14px;
+}
+
+.card-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.btn-copy {
+  padding: 5px 11px;
+  border-radius: 6px;
+  border: 1px solid #b6d4f2;
+  background: #ffffff;
+  color: #004c97;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.btn-copy:hover {
+  background: #eaf3fc;
+}
+
+td.has-tip {
+  cursor: help;
+}
